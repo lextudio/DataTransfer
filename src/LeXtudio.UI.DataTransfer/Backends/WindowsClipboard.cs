@@ -67,7 +67,7 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
         }
 
         // Data can only be put there in the name of a window. It stays when the window goes.
-        nint window = CreateWindowEx(0, "STATIC", null, 0, 0, 0, 0, 0, MessageOnly, 0, 0, 0);
+        nint window = CreateMessageWindow();
         if (window == 0)
         {
             return false;
@@ -301,26 +301,41 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
     private static bool TryRead(uint format, uint? number, out byte[]? data)
     {
         data = null;
-        if (!TryOpen(0))
+        // In the name of a window here too: Windows takes two that open it without one for the same, and would let this one in beside the other.
+        nint window = CreateMessageWindow();
+        if (window == 0)
         {
             return false;
         }
 
         try
         {
-            if (number is { } expected && GetClipboardSequenceNumber() != expected)
+            if (!TryOpen(window))
             {
-                return true;
+                return false;
             }
 
-            data = Copy(GetClipboardData(format));
-            return true;
+            try
+            {
+                if (number is not { } expected || GetClipboardSequenceNumber() == expected)
+                {
+                    data = Copy(GetClipboardData(format));
+                }
+
+                return true;
+            }
+            finally
+            {
+                CloseClipboard();
+            }
         }
         finally
         {
-            CloseClipboard();
+            DestroyWindow(window);
         }
     }
+
+    private static nint CreateMessageWindow() => CreateWindowEx(0, "STATIC", null, 0, 0, 0, 0, 0, MessageOnly, 0, 0, 0);
 
     // Only one program can have it open. The clipboard history opens it for a moment after every change.
     private static bool TryOpen(nint window)

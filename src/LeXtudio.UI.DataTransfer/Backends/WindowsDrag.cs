@@ -448,8 +448,12 @@ internal sealed unsafe partial class WindowsDropTarget(nint window, Action<DropE
 
         internal void Replace(nint data)
         {
-            Marshal.AddRef(data);
-            Marshal.Release(Interlocked.Exchange(ref _data, data));
+            if (_data != 0)
+            {
+                Marshal.AddRef(data);
+                Marshal.Release(_data);
+                _data = data;
+            }
         }
 
         public void Dispose()
