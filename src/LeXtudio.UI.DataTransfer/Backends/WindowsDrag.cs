@@ -9,6 +9,7 @@ internal static unsafe partial class WindowsDragging
 {
     internal const int Ok = 0;
     internal const int InMemory = 1;
+    internal const int AsBitmap = 16;
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct FormatEtc
@@ -19,7 +20,7 @@ internal static unsafe partial class WindowsDragging
         internal int Index;
         internal uint Medium;
 
-        internal static FormatEtc Of(uint format) => new() { Format = (ushort)format, Aspect = 1, Index = -1, Medium = InMemory };
+        internal static FormatEtc Of(uint format) => new() { Format = (ushort)format, Aspect = 1, Index = -1, Medium = format == WindowsClipboard.CfBitmap ? (uint)AsBitmap : InMemory };
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -69,6 +70,26 @@ internal static unsafe partial class WindowsDragging
 
     [LibraryImport("user32.dll")]
     internal static partial short GetKeyState(int key);
+
+    /// <returns>Whether the window took files in the way of Windows 3.1, which GLFW asks for; now it does not.</returns>
+    internal static bool StopFileMessages(nint window)
+    {
+        const int ExtendedStyle = -20;
+        const int AcceptsFiles = 0x10;
+        if ((GetWindowLong(window, ExtendedStyle) & AcceptsFiles) == 0)
+        {
+            return false;
+        }
+
+        DragAcceptFiles(window, 0);
+        return true;
+    }
+
+    [LibraryImport("shell32.dll")]
+    internal static partial void DragAcceptFiles(nint window, int accept);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static partial int GetWindowLong(nint window, int index);
 
     [LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
     internal static partial nint SendMessage(nint window, uint message, nint wParam, nint lParam);
@@ -130,7 +151,21 @@ internal static unsafe class WindowsDrop
         int result = WindowsDragging.RegisterDragDrop(window, target);
         // The window has a reference of its own.
         Marshal.Release(target);
-        return result == WindowsDragging.Ok ? new DragDropHost.Subscription(() => _ = WindowsDragging.RevokeDragDrop(window)) : null;
+        if (result != WindowsDragging.Ok)
+        {
+            return null;
+        }
+
+        // Else OLE sends the files that this target refuses as a message, and tells the source that they were copied.
+        bool tookMessages = WindowsDragging.StopFileMessages(window);
+        return new DragDropHost.Subscription(() =>
+        {
+            _ = WindowsDragging.RevokeDragDrop(window);
+            if (tookMessages)
+            {
+                WindowsDragging.DragAcceptFiles(window, 1);
+            }
+        });
     }
 }
 
@@ -192,15 +227,29 @@ internal sealed unsafe partial class WindowsDragData(ClipboardCopy copy) : IData
     private const int OutOfMemory = unchecked((int)0x8007000E);
     private const int NoAdvice = unchecked((int)0x80040003);
 
-    private readonly List<(uint Format, byte[] Data)> _data =
-        [.. copy.Data.SelectMany(static entry => WindowsClipboard.ToWindows(entry.Key, entry.Value))];
+    private readonly List<(uint Format, byte[] Data)> _data = [.. copy.Data.SelectMany(static entry => ToWindows(entry.Key, entry.Value))];
 
     // What the system attaches for its own use, such as the picture under the pointer.
     private readonly Dictionary<ushort, byte[]> _attached = [];
 
+    // The clipboard makes the older forms of a picture itself; for a drag nobody does.
+    private static IEnumerable<(uint Format, byte[] Data)> ToWindows(string type, byte[] data)
+    {
+        foreach ((uint format, byte[] bytes) in WindowsClipboard.ToWindows(type, data))
+        {
+            yield return (format, bytes);
+            if (format == WindowsClipboard.CfDibV5)
+            {
+                byte[] dib = WindowsImage.ToOldDib(bytes);
+                yield return (WindowsClipboard.CfDib, dib);
+                yield return (WindowsClipboard.CfBitmap, dib);
+            }
+        }
+    }
+
     private byte[]? Find(WindowsDragging.FormatEtc* format)
     {
-        if ((format->Medium & WindowsDragging.InMemory) == 0)
+        if ((format->Medium & WindowsDragging.FormatEtc.Of(format->Format).Medium) == 0)
         {
             return null;
         }
@@ -217,8 +266,9 @@ internal sealed unsafe partial class WindowsDragData(ClipboardCopy copy) : IData
             return UnknownFormat;
         }
 
-        nint memory = WindowsClipboard.Allocate(data);
-        *medium = new WindowsDragging.StgMedium { Medium = memory == 0 ? 0u : WindowsDragging.InMemory, Memory = memory };
+        uint kind = WindowsDragging.FormatEtc.Of(format->Format).Medium;
+        nint memory = kind == WindowsDragging.AsBitmap ? WindowsImage.ToBitmap(data) : WindowsClipboard.Allocate(data);
+        *medium = new WindowsDragging.StgMedium { Medium = memory == 0 ? 0u : kind, Memory = memory };
         return memory == 0 ? OutOfMemory : WindowsDragging.Ok;
     }
 
@@ -308,8 +358,16 @@ internal sealed unsafe partial class WindowsDropTarget(nint window, Action<DropE
 
     public int Drop(nint data, uint keyState, WindowsDragging.Point place, uint* effect)
     {
-        // A source may have another object for the drop.
-        Take(data);
+        if (_data is null)
+        {
+            Take(data);
+        }
+        else if (data != 0)
+        {
+            // A source may have another object for the drop. The handler keeps what it got when the drag came.
+            _contents?.Replace(data);
+        }
+
         Raise(DropStep.Drop, place, effect);
         Release();
         return WindowsDragging.Ok;
@@ -378,10 +436,21 @@ internal sealed unsafe partial class WindowsDropTarget(nint window, Action<DropE
         {
             Marshal.AddRef(data);
             _data = data;
-            _types = WindowsClipboard.ToTypes(ReadFormats(data).ToArray());
+            List<uint> formats = ReadFormats(data);
+            _types = WindowsClipboard.ToTypes(formats.ToArray());
+            if (formats.Contains(WindowsClipboard.CfBitmap))
+            {
+                _types.TryAdd(ClipboardFormats.Png, WindowsClipboard.CfBitmap);
+            }
         }
 
         public IReadOnlyCollection<string> Types => _types.Keys;
+
+        internal void Replace(nint data)
+        {
+            Marshal.AddRef(data);
+            Marshal.Release(Interlocked.Exchange(ref _data, data));
+        }
 
         public void Dispose()
         {
@@ -406,9 +475,14 @@ internal sealed unsafe partial class WindowsDropTarget(nint window, Action<DropE
                 return null;
             }
 
-            byte[]? bytes = medium.Medium == WindowsDragging.InMemory ? WindowsClipboard.Copy(medium.Memory) : null;
+            byte[]? bytes = medium.Medium switch
+            {
+                WindowsDragging.InMemory => WindowsClipboard.Copy(medium.Memory),
+                WindowsDragging.AsBitmap => WindowsImage.FromBitmap(medium.Memory),
+                _ => null,
+            };
             WindowsDragging.ReleaseStgMedium(&medium);
-            return bytes is null ? null : WindowsClipboard.Decode(format, type, bytes);
+            return bytes is null || format == WindowsClipboard.CfBitmap ? bytes : WindowsClipboard.Decode(format, type, bytes);
         }
 
         private static List<uint> ReadFormats(nint data)
@@ -430,7 +504,7 @@ internal sealed unsafe partial class WindowsDropTarget(nint window, Action<DropE
                     Marshal.FreeCoTaskMem(format.Device);
                 }
 
-                if ((format.Medium & WindowsDragging.InMemory) != 0)
+                if ((format.Medium & WindowsDragging.FormatEtc.Of(format.Format).Medium) != 0)
                 {
                     formats.Add(format.Format);
                 }

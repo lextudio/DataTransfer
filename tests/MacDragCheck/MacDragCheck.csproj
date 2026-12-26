@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Real drags between windows on macOS. It moves the mouse, so it runs on a machine of GitHub, not on somebody's desk: macos.yml. -->
+  <PropertyGroup>
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Ultz.Native.GLFW" />
+    <ProjectReference Include="../../src/LeXtudio.UI.DataTransfer/LeXtudio.UI.DataTransfer.csproj" />
+  </ItemGroup>
+</Project>

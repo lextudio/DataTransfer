@@ -1,0 +1,36 @@
+name: Test on macOS
+
+# Real drags between windows, with the mouse. By hand, before a release: GitHub has few machines with macOS.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CLIPBOARD_TESTS: 1
+      NoAndroid: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # GitVersion needs the history and the tags
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: dotnet run --project tests/LeXtudio.UI.DataTransfer.Tests
+      - name: Build the drag check
+        run: dotnet build tests/MacDragCheck
+      - name: Drag
+        run: dotnet run --no-build --project tests/MacDragCheck -- "$PWD/drag-logs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drag-logs
+          path: drag-logs
+          if-no-files-found: ignore
+          retention-days: 14

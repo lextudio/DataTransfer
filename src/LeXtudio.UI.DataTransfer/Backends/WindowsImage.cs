@@ -88,6 +88,51 @@ internal static unsafe partial class WindowsImage
         }
     }
 
+    /// <summary>The same rows behind a BITMAPINFOHEADER, for programs that know no other.</summary>
+    internal static byte[] ToOldDib(byte[] dib)
+    {
+        const int OldHeaderSize = 40;
+        byte[] old = new byte[dib.Length - V5HeaderSize + OldHeaderSize];
+        dib.AsSpan(0, OldHeaderSize).CopyTo(old);
+        BinaryPrimitives.WriteInt32LittleEndian(old, OldHeaderSize);
+        // No masks: these are the ones that count without.
+        BinaryPrimitives.WriteInt32LittleEndian(old.AsSpan(16), 0);
+        dib.AsSpan(V5HeaderSize).CopyTo(old.AsSpan(OldHeaderSize));
+        return old;
+    }
+
+    /// <summary>A bitmap of GDI, which the caller deletes, of what <see cref="ToOldDib"/> made.</summary>
+    internal static nint ToBitmap(byte[] dib)
+    {
+        nint screen = GetDC(0);
+        try
+        {
+            const uint WithPixels = 4;
+            fixed (byte* data = dib)
+            {
+                return CreateDIBitmap(screen, data, WithPixels, data + BinaryPrimitives.ReadInt32LittleEndian(dib), data, 0);
+            }
+        }
+        finally
+        {
+            _ = ReleaseDC(0, screen);
+        }
+    }
+
+    /// <summary>A PNG file of a bitmap of GDI.</summary>
+    internal static byte[]? FromBitmap(nint bitmap)
+    {
+        nint image = 0;
+        try
+        {
+            return s_isStarted.Value && GdipCreateBitmapFromHBITMAP(bitmap, 0, out image) == 0 ? ToPng(image) : null;
+        }
+        finally
+        {
+            Release(image, 0);
+        }
+    }
+
     /// <summary>A PNG file of a packed bitmap of any version since BITMAPINFOHEADER.</summary>
     internal static byte[]? FromDib(byte[] dib)
     {
@@ -122,7 +167,6 @@ internal static unsafe partial class WindowsImage
         bool hasAlpha = depth == 32 && size >= 56 && compression == BitFields &&
             MemoryMarshal.Cast<byte, uint>(dib.AsSpan(40, 16)).SequenceEqual(s_masks);
         nint image = 0;
-        nint stream = 0;
         try
         {
             fixed (byte* data = dib)
@@ -132,34 +176,44 @@ internal static unsafe partial class WindowsImage
                     ? GdipCreateBitmapFromScan0(
                         width, rows, (int)(height > 0 ? -stride : stride), Argb, height > 0 ? pixels + stride * (rows - 1) : pixels, out image)
                     : GdipCreateBitmapFromGdiDib(data, pixels, out image);
-                if (status != 0 || CreateStreamOnHGlobal(0, 1, out stream) != 0)
-                {
-                    return null;
-                }
-
-                Guid png = new("557cf406-1a04-11d3-9a73-0000f81ef32e");
-                if (GdipSaveImageToStream(image, stream, png, 0) != 0 || GetHGlobalFromStream(stream, out nint memory) != 0)
-                {
-                    return null;
-                }
-
-                void* file = WindowsClipboard.GlobalLock(memory);
-                try
-                {
-                    // The memory grows in steps; the file ends with its last chunk and that one's checksum.
-                    var bytes = new ReadOnlySpan<byte>(file, checked((int)WindowsClipboard.GlobalSize(memory)));
-                    int end = bytes.LastIndexOf("IEND"u8);
-                    return end < 0 ? null : bytes[..(end + 8)].ToArray();
-                }
-                finally
-                {
-                    WindowsClipboard.GlobalUnlock(memory);
-                }
+                // The image reads from this memory until it is written.
+                return status == 0 ? ToPng(image) : null;
             }
         }
         finally
         {
-            Release(image, stream);
+            Release(image, 0);
+        }
+    }
+
+    private static byte[]? ToPng(nint image)
+    {
+        nint stream = 0;
+        try
+        {
+            Guid png = new("557cf406-1a04-11d3-9a73-0000f81ef32e");
+            if (CreateStreamOnHGlobal(0, 1, out stream) != 0 || GdipSaveImageToStream(image, stream, png, 0) != 0 ||
+                GetHGlobalFromStream(stream, out nint memory) != 0)
+            {
+                return null;
+            }
+
+            void* file = WindowsClipboard.GlobalLock(memory);
+            try
+            {
+                // The memory grows in steps; the file ends with its last chunk and that one's checksum.
+                var bytes = new ReadOnlySpan<byte>(file, checked((int)WindowsClipboard.GlobalSize(memory)));
+                int end = bytes.LastIndexOf("IEND"u8);
+                return end < 0 ? null : bytes[..(end + 8)].ToArray();
+            }
+            finally
+            {
+                WindowsClipboard.GlobalUnlock(memory);
+            }
+        }
+        finally
+        {
+            Release(0, stream);
         }
     }
 
@@ -216,6 +270,18 @@ internal static unsafe partial class WindowsImage
 
     [LibraryImport("gdiplus.dll")]
     private static partial int GdipDisposeImage(nint image);
+
+    [LibraryImport("gdiplus.dll")]
+    private static partial int GdipCreateBitmapFromHBITMAP(nint bitmap, nint palette, out nint result);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetDC(nint window);
+
+    [LibraryImport("user32.dll")]
+    private static partial int ReleaseDC(nint window, nint context);
+
+    [LibraryImport("gdi32.dll")]
+    private static partial nint CreateDIBitmap(nint context, byte* header, uint flags, byte* pixels, byte* info, uint usage);
 
     [LibraryImport("shlwapi.dll")]
     private static partial nint SHCreateMemStream(byte* data, uint size);

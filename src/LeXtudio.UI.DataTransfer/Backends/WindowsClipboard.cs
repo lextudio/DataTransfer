@@ -14,11 +14,12 @@ namespace LeXtudio.UI.Hosting;
 /// </remarks>
 internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
 {
-    private const uint CfDib = 8;
+    internal const uint CfBitmap = 2;
+    internal const uint CfDib = 8;
     private const uint CfWave = 12;
     private const uint CfUnicodeText = 13;
     private const uint CfHDrop = 15;
-    private const uint CfDibV5 = 17;
+    internal const uint CfDibV5 = 17;
     private const nint MessageOnly = -3;
     // Names of OLE's own, of no use without it.
     private static readonly string[] s_ignored = ["DataObject", "Ole Private Data"];

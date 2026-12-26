@@ -31,6 +31,32 @@ public sealed partial class BackendTests
         return new ClipboardFormats.Contents(contents!);
     }
 
+    /// <summary>Finder and other programs count the items: a text of its own would be one more thing beside the file.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void MacOs_PutsTextIntoTheItemOfTheFirstFile(int count)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Pasteboard items are macOS'.");
+        string[] files = [.. new[] { "/tmp/a b.txt", "/tmp/c.txt" }.Take(count)];
+        nint items = MacOsClipboard.CreateItems(HostingTests.Copy(null, ("FileDrop", files), ("UnicodeText", "text")));
+        try
+        {
+            Assert.Equal(count, ObjectiveC.Send(items, "count"));
+            for (int index = 0; index < count; index++)
+            {
+                nint item = ObjectiveC.Send(items, "objectAtIndex:", index);
+                string[] types = [.. ObjectiveC.ReadStrings(ObjectiveC.Send(item, "types"))];
+                Assert.Contains("public.file-url", types);
+                Assert.Equal(index == 0, types.Contains("public.utf8-plain-text"));
+            }
+        }
+        finally
+        {
+            ObjectiveC.Send(items, "release");
+        }
+    }
+
     [Fact]
     public void EveryFormatReachesAnother()
     {
