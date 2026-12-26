@@ -32,13 +32,14 @@ await SystemClipboard.SetAsync(new ClipboardContent
 // Out of the clipboard history, as far as the system has a way to ask for that
 await SystemClipboard.SetAsync(new ClipboardContent { Text = password, IsSensitive = true });
 
-// On the thread it was added on. Nothing listens or polls before the first handler.
+// In a window: on that window's thread. Nothing listens or polls before the first handler.
 SystemClipboard.Changed += OnClipboardChanged;
 ```
 
 - `SetAsync` gives `false` when the system refused the copy. Then only this process can paste it.
 - Reading gives `null` when the format is not there, or when something else has been copied since the snapshot.
 - An image is a PNG file, as bytes.
+- A handler of `Changed` runs on the `SynchronizationContext` it was added on. Added on a thread without one, it runs on a thread of the pool.
 - `Changed` is static: remove your handler, or what it belongs to is never collected.
 - Do not call `Result` or `Wait` on a window's thread. The program that copied may need that thread to answer.
 
