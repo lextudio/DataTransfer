@@ -58,7 +58,7 @@ foreach ($package in $packages) {
                 $kind = $reader.GetGuid($information.Kind)
                 if ($kind -eq $sourceLinkKind) {
                     $map = ([Text.Encoding]::UTF8.GetString($reader.GetBlobBytes($information.Value)) | ConvertFrom-Json -AsHashtable).documents
-                    $roots = @($map.Keys | Where-Object { $map[$_] -eq "https://raw.githubusercontent.com/lextudio/Clipboard/$Commit/*" } | ForEach-Object { $_.TrimEnd('*') })
+                    $roots = @($map.Keys | Where-Object { $map[$_] -eq "https://raw.githubusercontent.com/lextudio/DataTransfer/$Commit/*" } | ForEach-Object { $_.TrimEnd('*') })
                 } elseif ($kind -eq $embeddedSourceKind) {
                     [void] $inside.Add([Reflection.Metadata.Ecma335.MetadataTokens]::GetRowNumber($information.Parent))
                 }

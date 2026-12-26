@@ -42,7 +42,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 if ($SkipSign -and $Push) { throw '-SkipSign and -Push exclude each other: only signed packages are pushed.' }
 
-$files = @("LeXtudio.UI.Clipboard.$Version.nupkg", "LeXtudio.UI.Clipboard.$Version.snupkg")
+$files = @("LeXtudio.UI.DataTransfer.$Version.nupkg", "LeXtudio.UI.DataTransfer.$Version.snupkg")
 $timestamper = 'http://timestamp.digicert.com'
 $nugetOrg = 'https://api.nuget.org/v3/index.json'
 $root = Join-Path $PSScriptRoot "artifacts/nugetdotorg/$Version"
@@ -82,14 +82,14 @@ function Test-Signature([string]$Path, [string]$Fingerprint) {
 }
 
 # --- 1. Download --------------------------------------------------------------------------------------------------
-$runs = gh run list --repo lextudio/Clipboard --workflow publish-github-packages.yml --branch "v$Version" --json databaseId,conclusion,headSha
+$runs = gh run list --repo lextudio/DataTransfer --workflow publish-github-packages.yml --branch "v$Version" --json databaseId,conclusion,headSha
 if ($LASTEXITCODE -ne 0) { throw 'The GitHub CLI could not list the publish runs: is it signed in (gh auth login)?' }
 $publishRun = $runs | ConvertFrom-Json | Where-Object conclusion -eq 'success' | Select-Object -First 1
 if (-not $publishRun) { throw "No publish run of the tag v$Version succeeded." }
 
 if (Test-Path -LiteralPath $unsignedDir) { Remove-Item -LiteralPath $unsignedDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $unsignedDir, $signedDir | Out-Null
-gh run download $publishRun.databaseId --repo lextudio/Clipboard --name packages --dir $unsignedDir
+gh run download $publishRun.databaseId --repo lextudio/DataTransfer --name packages --dir $unsignedDir
 if ($LASTEXITCODE -ne 0) { throw "Could not download the artifact of run $($publishRun.databaseId) (it is kept for 90 days)." }
 $difference = Compare-Object $files @(Get-ChildItem -LiteralPath $unsignedDir -File -Recurse | ForEach-Object Name)
 if ($difference) { throw "The artifact does not hold the expected files: $(($difference | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ', ')." }

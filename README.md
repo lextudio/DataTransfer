@@ -1,13 +1,14 @@
-# LeXtudio.UI.Clipboard
+# LeXtudio.UI.DataTransfer
 
-The system clipboard for .NET on Windows, macOS, Linux, iOS, Android and in browsers, for any UI framework or none:
+The system clipboard for .NET on Windows, macOS, Linux, iOS, Android and in browsers, for any UI framework or none, and drag and drop between
+programs for UI frameworks on Windows, macOS and Linux. The clipboard:
 
 - reading and writing without blocking the window, with cancellation,
 - an event when the contents change,
 - a mark that asks the system to keep a password out of its clipboard history.
 
 ```bash
-dotnet add package LeXtudio.UI.Clipboard
+dotnet add package LeXtudio.UI.DataTransfer
 ```
 
 ```csharp
@@ -80,9 +81,40 @@ SystemClipboard.Changed += OnClipboardChanged;
   `ReadPageAsync` reads ahead for a paste that a menu starts. `Get` then has the contents.
 - `UseHost` puts a clipboard of the framework in place of every other one.
 
+### Drag and drop
+
+`DragDropHost` in the same namespace exchanges drags with other programs, with the same formats as the clipboard. Drags within a window stay with the framework.
+
+```csharp
+using LeXtudio.UI.Hosting;
+
+// Into a window, until the result is disposed
+IDisposable? drops = DragDropHost.Attach(window, Post, e =>
+{
+    e.Effect = e.Data.Formats.Contains("UnicodeText") ? DropEffects.Copy : DropEffects.None;
+    if (e.Step == DropStep.Drop)
+    {
+        Insert((string?)e.Data.Read("UnicodeText"), e.X, e.Y);
+    }
+});
+
+// Out of a window, while the mouse button is down
+bool started = DragDropHost.TryStart(window, copy, DropEffects.Copy | DropEffects.Move, Post, effect => Finish(effect));
+```
+
+`window` is an `HWND`, an `NSWindow*`, a `wl_surface*` or an X11 window, and `Post` runs an action on its thread.
+
+- Windows: that thread has to be a single-threaded apartment. While something is dragged out, the system has the thread, and windows of this program are not
+  painted. `TryStart` returns after the drop.
+- macOS: `Attach` works with the windows of GLFW, whose view it extends.
+- Linux: call `ClipboardHost.UseWaylandDisplay` or `ClipboardHost.UseX11Windows` first. On X11 `Attach` also needs the `Display*` that made the window.
+- Wayland, windows of GLFW: compositors based on wlroots, such as sway, end a drag of anything but files when it comes from another program, because GLFW
+  refuses it on a connection of its own. GNOME and KDE should not, going by their code (not tried). A framework with windows of its own is not concerned.
+- iOS, Android and browsers: both return nothing (`false`, `null`).
+
 ## Building
 
-`dotnet build src/LeXtudio.UI.Clipboard` and `dotnet run --project tests/LeXtudio.UI.Clipboard.Tests`. Android's part needs `dotnet workload install android`;
+`dotnet build src/LeXtudio.UI.DataTransfer` and `dotnet run --project tests/LeXtudio.UI.DataTransfer.Tests`. Android's part needs `dotnet workload install android`;
 without it set the environment variable `NoAndroid=true`. On Windows and Linux the tests that replace what you have on
 the clipboard run only with `CLIPBOARD_TESTS=1`.
 

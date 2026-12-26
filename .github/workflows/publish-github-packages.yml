@@ -23,7 +23,7 @@ jobs:
       - name: Install the Android workload
         run: dotnet workload install android
       - name: Pack
-        run: dotnet pack src/LeXtudio.UI.Clipboard/LeXtudio.UI.Clipboard.csproj -c Release -o artifacts
+        run: dotnet pack src/LeXtudio.UI.DataTransfer/LeXtudio.UI.DataTransfer.csproj -c Release -o artifacts
       # nuget.org refuses a symbol package that does not belong to its package, and a version cannot be repaired.
       - name: Check the symbols
         shell: pwsh

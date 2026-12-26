@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -11,11 +12,11 @@ namespace LeXtudio.UI.Hosting;
 ///   and a busy window keeps nobody waiting.
 ///  </para>
 ///  <para>
-///   A data device is also told of what is dragged over the windows. GNOME tells only the newest one of a client: a program that takes drops through
-///   the connection's owner does not get them there. Nothing is accepted here.
+///   A data device is also told of what is dragged over the windows; see the other part of this class. GNOME tells only the newest one of a client, so
+///   what the connection's owner would do with a drop does not happen there.
 ///  </para>
 /// </remarks>
-internal sealed unsafe class WaylandClipboard : IClipboardBackend
+internal sealed unsafe partial class WaylandClipboard : IClipboardBackend
 {
     // Tells an own copy from what another program offers, also when it has no form for others.
     private const string Mark = "application/x-lextudio-clipboard;copy=";
@@ -26,7 +27,7 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     [
         ("UTF8_STRING", ClipboardFormats.Text), ("text/plain", ClipboardFormats.Text), ("TEXT", ClipboardFormats.Text),
         ("STRING", ClipboardFormats.Text), ("application/rtf", ClipboardFormats.Rtf), ("text/richtext", ClipboardFormats.Rtf),
-        ("audio/x-wav", ClipboardFormats.Wave), (GnomeFiles, ClipboardFormats.Files),
+        ("audio/x-wav", ClipboardFormats.Wave), (GnomeFiles, "text/uri-list"),
     ];
 
     private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(2);
@@ -53,7 +54,6 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     private uint _serial;
     private bool _isLost;
     private nint _selection;
-    private nint _dragged;
     private nint _source;
     private Action? _changed;
 
@@ -118,7 +118,7 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
             source = Create(_manager, ManagerCreateDataSource, "wl_data_source_interface", _managerVersion, 0);
             wl_proxy_add_listener(source, s_sourceListener, _self);
             _sources[source] = copy;
-            foreach (string type in copy.Types.Concat(s_aliases.Where(alias => copy.Data.ContainsKey(alias.Mime)).Select(static alias => alias.Type)).Append(mark))
+            foreach (string type in Offered(copy).Append(mark))
             {
                 SendText(source, SourceOffer, type);
             }
@@ -247,6 +247,7 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
         lock (_lock)
         {
             _isLost = true;
+            EndDrag(_dragSource, DropEffects.None);
             foreach (ManualResetEventSlim answer in _answers.Values)
             {
                 answer.Set();
@@ -311,13 +312,6 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
         }
     }
 
-    // To destroy an offer ends the drag for the windows' owner too, so it stays until the next one.
-    private void Dragged(nint offer)
-    {
-        DestroyOffer(_dragged);
-        _dragged = offer;
-    }
-
     private void DestroyOffer(nint offer)
     {
         if (_offers.Remove(offer))
@@ -340,6 +334,10 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
         }
     }
 
+    // What the compositor is to offer: every type under each of its names.
+    private static IEnumerable<string> Offered(ClipboardCopy copy) =>
+        copy.Types.Concat(s_aliases.Where(alias => copy.Data.ContainsKey(alias.Mime)).Select(static alias => alias.Type));
+
     private void Deliver(nint source, string name, int descriptor)
     {
         byte[] data = [];
@@ -359,6 +357,9 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     private sealed class Offer(WaylandClipboard owner, nint handle)
     {
         internal HashSet<string> Types { get; } = new(StringComparer.Ordinal);
+
+        // Of a drag. Before version 3 everything is a copy.
+        internal DropEffects Allowed { get; set; } = DropEffects.Copy;
 
         internal IClipboardContents Contents => field ??= new OfferContents(owner, handle, Types);
     }
@@ -389,9 +390,69 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
 
         public IReadOnlyCollection<string> Types => _names.Keys;
 
+        // Asked for before anybody wants to read it, because the offer may end meanwhile.
+        private readonly ConcurrentDictionary<string, int> _early = new(StringComparer.Ordinal);
+
+        // What was read of a drag, which does not change: at the drop it may be too late to ask again.
+        private readonly Dictionary<string, byte[]?> _read = new(StringComparer.Ordinal);
+        private bool _isDragged;
+
+        /// <summary>
+        /// Files at once, because most drags from other programs carry them and their names cost little; everything else at the drop.
+        /// </summary>
+        internal void RequestEarly(bool isDropped)
+        {
+            _isDragged = true;
+            // Once for each content, whatever number of names it has.
+            foreach (string name in _names
+                .Where(entry => isDropped || entry.Key == "text/uri-list")
+                .Where(static entry => entry.Key != DragDropHost.Mark && !s_aliases.Any(alias => alias.Type == entry.Key))
+                .Select(static entry => entry.Value).Distinct(StringComparer.Ordinal))
+            {
+                if (!_early.ContainsKey(name) && _owner.TryRequest(this, _offer, name, out int descriptor))
+                {
+                    _early[name] = descriptor;
+                }
+            }
+        }
+
+        internal void Close()
+        {
+            foreach (string name in _early.Keys)
+            {
+                if (_early.TryRemove(name, out int descriptor))
+                {
+                    close(descriptor);
+                }
+            }
+        }
+
         public byte[]? Read(string type)
         {
-            if (!_names.TryGetValue(type, out string? name) || !_owner.TryRequest(this, _offer, name, out int descriptor))
+            if (!_names.TryGetValue(type, out string? name))
+            {
+                return null;
+            }
+
+            if (!_isDragged)
+            {
+                return ReadOnce(name);
+            }
+
+            lock (_read)
+            {
+                if (!_read.TryGetValue(name, out byte[]? known) || known is null)
+                {
+                    _read[name] = known = ReadOnce(name);
+                }
+
+                return known;
+            }
+        }
+
+        private byte[]? ReadOnce(string name)
+        {
+            if (!_early.TryRemove(name, out int descriptor) && !_owner.TryRequest(this, _offer, name, out descriptor))
             {
                 return null;
             }
@@ -410,7 +471,7 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
         lock (_lock)
         {
             // An offer ends when something else is copied; the next one may get its address.
-            if (_isLost || _selection != offer || !ReferenceEquals(_offers.GetValueOrDefault(offer)?.Contents, contents))
+            if (_isLost || (_selection != offer && _drop?.Offer != offer) || !ReferenceEquals(_offers.GetValueOrDefault(offer)?.Contents, contents))
             {
                 return false;
             }
@@ -527,8 +588,13 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     private const uint SourceOffer = 0;
     private const uint SourceDestroy = 1;
     private const uint DeviceSetSelection = 1;
+    private const uint SourceSetActions = 2;
+    private const uint DeviceStartDrag = 0;
+    private const uint OfferAccept = 0;
     private const uint OfferReceive = 1;
     private const uint OfferDestroy = 2;
+    private const uint OfferFinish = 3;
+    private const uint OfferSetActions = 4;
 
     private static nint Create(nint proxy, uint request, string type, uint version, params ReadOnlySpan<ulong> arguments)
     {
@@ -574,10 +640,10 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     private static readonly nint s_seatListener = Table((nint)(delegate* unmanaged<nint, nint, uint, void>)&OnCapabilities);
 
     private static readonly nint s_pointerListener = Table(
-        (nint)(delegate* unmanaged<nint, nint, uint, nint, int, int, void>)&Ignore6,
+        (nint)(delegate* unmanaged<nint, nint, uint, nint, int, int, void>)&OnPointerEnter,
         (nint)(delegate* unmanaged<nint, nint, uint, nint, void>)&Ignore4,
         (nint)(delegate* unmanaged<nint, nint, uint, int, int, void>)&Ignore5,
-        (nint)(delegate* unmanaged<nint, nint, uint, uint, uint, uint, void>)&OnButton,
+        (nint)(delegate* unmanaged<nint, nint, uint, uint, uint, uint, void>)&OnPointerButton,
         (nint)(delegate* unmanaged<nint, nint, uint, uint, int, void>)&IgnoreAxis);
 
     private static readonly nint s_keyboardListener = Table(
@@ -597,23 +663,23 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     private static readonly nint s_deviceListener = Table(
         (nint)(delegate* unmanaged<nint, nint, nint, void>)&OnDataOffer,
         (nint)(delegate* unmanaged<nint, nint, uint, nint, int, int, nint, void>)&OnDragEnter,
-        (nint)(delegate* unmanaged<nint, nint, void>)&Ignore2,
-        (nint)(delegate* unmanaged<nint, nint, uint, int, int, void>)&Ignore5,
-        (nint)(delegate* unmanaged<nint, nint, void>)&Ignore2,
+        (nint)(delegate* unmanaged<nint, nint, void>)&OnDragLeave,
+        (nint)(delegate* unmanaged<nint, nint, uint, int, int, void>)&OnDragMotion,
+        (nint)(delegate* unmanaged<nint, nint, void>)&OnDrop,
         (nint)(delegate* unmanaged<nint, nint, nint, void>)&OnSelection);
 
     private static readonly nint s_offerListener = Table(
         (nint)(delegate* unmanaged<nint, nint, nint, void>)&OnOfferedType,
-        (nint)(delegate* unmanaged<nint, nint, uint, void>)&Ignore3,
+        (nint)(delegate* unmanaged<nint, nint, uint, void>)&OnOfferedActions,
         (nint)(delegate* unmanaged<nint, nint, uint, void>)&Ignore3);
 
     private static readonly nint s_sourceListener = Table(
         (nint)(delegate* unmanaged<nint, nint, nint, void>)&IgnoreTarget,
         (nint)(delegate* unmanaged<nint, nint, nint, int, void>)&OnSend,
         (nint)(delegate* unmanaged<nint, nint, void>)&OnCancelled,
-        (nint)(delegate* unmanaged<nint, nint, void>)&Ignore2,
-        (nint)(delegate* unmanaged<nint, nint, void>)&Ignore2,
-        (nint)(delegate* unmanaged<nint, nint, uint, void>)&Ignore3);
+        (nint)(delegate* unmanaged<nint, nint, void>)&OnDragDropped,
+        (nint)(delegate* unmanaged<nint, nint, void>)&OnDragFinished,
+        (nint)(delegate* unmanaged<nint, nint, uint, void>)&OnDragAction);
 
     private static nint Table(params ReadOnlySpan<nint> functions)
     {
@@ -712,16 +778,6 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     }
 
     [UnmanagedCallersOnly]
-    private static void OnDragEnter(nint data, nint device, uint serial, nint surface, int x, int y, nint offer)
-    {
-        WaylandClipboard owner = Of(data);
-        lock (owner._lock)
-        {
-            owner.Dragged(offer);
-        }
-    }
-
-    [UnmanagedCallersOnly]
     private static void OnSelection(nint data, nint device, nint offer)
     {
         WaylandClipboard owner = Of(data);
@@ -748,6 +804,8 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
         lock (owner._lock)
         {
             owner.DestroySource(source);
+            // Also when it was dropped where nobody takes it.
+            owner.EndDrag(source, DropEffects.None);
         }
     }
 
@@ -755,7 +813,6 @@ internal sealed unsafe class WaylandClipboard : IClipboardBackend
     [UnmanagedCallersOnly] private static void Ignore3(nint data, nint proxy, uint a) { }
     [UnmanagedCallersOnly] private static void Ignore4(nint data, nint proxy, uint a, nint b) { }
     [UnmanagedCallersOnly] private static void Ignore5(nint data, nint proxy, uint a, int b, int c) { }
-    [UnmanagedCallersOnly] private static void Ignore6(nint data, nint proxy, uint a, nint b, int c, int d) { }
     [UnmanagedCallersOnly] private static void IgnoreAxis(nint data, nint proxy, uint a, uint b, int c) { }
     [UnmanagedCallersOnly] private static void IgnoreTarget(nint data, nint proxy, nint a) { }
     [UnmanagedCallersOnly] private static void IgnoreTouchMotion(nint data, nint proxy, uint a, int b, int c, int d) { }

@@ -5,7 +5,7 @@
     <!-- Without the android workload, to build and test the rest: -p:NoAndroid=true or the environment variable. -->
     <TargetFrameworks Condition="'$(NoAndroid)' == 'true'">net10.0</TargetFrameworks>
     <SupportedOSPlatformVersion Condition="$(TargetFramework.EndsWith('-android'))">26.0</SupportedOSPlatformVersion>
-    <!-- Not LeXtudio.UI.Clipboard: code in a namespace below LeXtudio.UI could then no longer say Clipboard and mean WPF's class. -->
+    <!-- One namespace for all of it. It must not end in Clipboard: code below LeXtudio.UI could then no longer say Clipboard and mean WPF's class. -->
     <RootNamespace>LeXtudio.UI</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
@@ -13,11 +13,11 @@
     <Authors>LeXtudio</Authors>
     <Company>LeXtudio</Company>
     <Version>$(GitVersion_SemVer)</Version>
-    <Description>The system clipboard for .NET on Windows, macOS, Linux, iOS, Android and in browsers: asynchronous reading and writing, an event when the contents change, and a mark that keeps passwords out of clipboard histories. It depends on no UI framework.</Description>
-    <PackageId>LeXtudio.UI.Clipboard</PackageId>
-    <PackageTags>clipboard;pasteboard;wpf;winforms;macos;linux;ios;android;wasm;cross-platform</PackageTags>
-    <PackageProjectUrl>https://github.com/lextudio/Clipboard</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/lextudio/Clipboard</RepositoryUrl>
+    <Description>The system clipboard for .NET on Windows, macOS, Linux, iOS, Android and in browsers: asynchronous reading and writing, an event when the contents change, and a mark that keeps passwords out of clipboard histories. For UI frameworks also drag and drop between programs on Windows, macOS and Linux. It depends on no UI framework.</Description>
+    <PackageId>LeXtudio.UI.DataTransfer</PackageId>
+    <PackageTags>clipboard;pasteboard;drag-and-drop;datatransfer;wpf;winforms;macos;linux;ios;android;wasm;cross-platform</PackageTags>
+    <PackageProjectUrl>https://github.com/lextudio/DataTransfer</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lextudio/DataTransfer</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>company_logo_512.png</PackageIcon>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -32,7 +32,7 @@
     <None Include="../../images/company_logo_512.png" Pack="true" PackagePath="/" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="LeXtudio.UI.Clipboard.Tests" />
+    <InternalsVisibleTo Include="LeXtudio.UI.DataTransfer.Tests" />
     <PackageReference Include="GitVersion.MsBuild" PrivateAssets="All" />
   </ItemGroup>
 </Project>

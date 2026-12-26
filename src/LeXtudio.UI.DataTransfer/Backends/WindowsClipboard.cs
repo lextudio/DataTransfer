@@ -30,7 +30,7 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
     // https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats: neither history nor cloud.
     private static readonly uint s_exclude = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
     // Says which copy of which process it is. The sequence number alone may go on counting while Windows adds formats.
-    private static readonly uint s_mark = RegisterClipboardFormat("LeXtudio.UI.Clipboard.Copy");
+    private static readonly uint s_mark = RegisterClipboardFormat("LeXtudio.UI.DataTransfer.Copy");
 
     private readonly Lock _lock = new();
     private ClipboardCopy? _copy;
@@ -154,18 +154,23 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
     /// <summary>The types that are there. The clipboard is not opened for it.</summary>
     private static Dictionary<string, uint> ReadTypes()
     {
-        var types = new Dictionary<string, uint>(StringComparer.Ordinal);
         uint[] formats = new uint[512];
         uint count;
         fixed (uint* list = formats)
         {
             if (!GetUpdatedClipboardFormats(list, (uint)formats.Length, out count))
             {
-                return types;
+                return [];
             }
         }
 
-        foreach (uint format in formats.AsSpan(0, (int)count))
+        return ToTypes(formats.AsSpan(0, (int)count));
+    }
+
+    internal static Dictionary<string, uint> ToTypes(ReadOnlySpan<uint> formats)
+    {
+        var types = new Dictionary<string, uint>(StringComparer.Ordinal);
+        foreach (uint format in formats)
         {
             // Of several forms of an image a PNG file is best, else the first, which the program that copied put there itself.
             if (ToType(format) is { } type && (format == s_png || !types.ContainsKey(type)))
@@ -206,7 +211,7 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
             : ClipboardFormats.OwnBytes + Uri.EscapeDataString(text);
     }
 
-    private static (uint Format, byte[] Data)[] ToWindows(string type, byte[] data)
+    internal static (uint Format, byte[] Data)[] ToWindows(string type, byte[] data)
     {
         switch (type)
         {
@@ -249,11 +254,11 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
             throw new ClipboardBusyException();
         }
 
-        if (data is null)
-        {
-            return null;
-        }
+        return data is null ? null : Decode(format, type, data);
+    }
 
+    internal static byte[]? Decode(uint format, string type, byte[] data)
+    {
         switch (type)
         {
             case ClipboardFormats.Text:
@@ -307,20 +312,7 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
                 return true;
             }
 
-            nint memory = GetClipboardData(format);
-            void* start = memory == 0 ? null : GlobalLock(memory);
-            if (start is not null)
-            {
-                try
-                {
-                    data = new ReadOnlySpan<byte>(start, checked((int)GlobalSize(memory))).ToArray();
-                }
-                finally
-                {
-                    GlobalUnlock(memory);
-                }
-            }
-
+            data = Copy(GetClipboardData(format));
             return true;
         }
         finally
@@ -347,20 +339,44 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
 
     private static void Put(uint format, byte[] bytes)
     {
+        nint memory = Allocate(bytes);
+        // The clipboard owns the memory from now on.
+        if (memory != 0 && SetClipboardData(format, memory) == 0)
+        {
+            GlobalFree(memory);
+        }
+    }
+
+    internal static nint Allocate(byte[] bytes)
+    {
         const uint Moveable = 2;
         nint memory = GlobalAlloc(Moveable, (nuint)Math.Max(bytes.Length, 1));
         void* start = memory == 0 ? null : GlobalLock(memory);
         if (start is null)
         {
-            return;
+            return 0;
         }
 
         bytes.CopyTo(new Span<byte>(start, bytes.Length));
         GlobalUnlock(memory);
-        // The clipboard owns the memory from now on.
-        if (SetClipboardData(format, memory) == 0)
+        return memory;
+    }
+
+    internal static byte[]? Copy(nint memory)
+    {
+        void* start = memory == 0 ? null : GlobalLock(memory);
+        if (start is null)
         {
-            GlobalFree(memory);
+            return null;
+        }
+
+        try
+        {
+            return new ReadOnlySpan<byte>(start, checked((int)GlobalSize(memory))).ToArray();
+        }
+        finally
+        {
+            GlobalUnlock(memory);
         }
     }
 

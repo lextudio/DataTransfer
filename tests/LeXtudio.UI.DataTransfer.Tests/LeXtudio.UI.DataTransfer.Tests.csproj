@@ -8,6 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
-    <ProjectReference Include="../../src/LeXtudio.UI.Clipboard/LeXtudio.UI.Clipboard.csproj" />
+    <ProjectReference Include="../../src/LeXtudio.UI.DataTransfer/LeXtudio.UI.DataTransfer.csproj" />
   </ItemGroup>
 </Project>

@@ -14,7 +14,7 @@ namespace LeXtudio.UI.Hosting;
 [SupportedOSPlatform("browser")]
 internal sealed partial class BrowserClipboard : IClipboardBackend
 {
-    private const string Module = "LeXtudio.UI.Clipboard";
+    private const string Module = "LeXtudio.UI.DataTransfer";
     // After the page has lost the focus, or something of it was copied by the browser, the clipboard may hold anything.
     private const string Source =
         """

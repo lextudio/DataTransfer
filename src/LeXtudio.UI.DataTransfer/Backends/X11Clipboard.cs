@@ -11,12 +11,13 @@ namespace LeXtudio.UI.Hosting;
 ///   Xlib would end the process.
 ///  </para>
 /// </remarks>
-internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBackend
+internal sealed unsafe partial class X11Clipboard(string? display = null) : IClipboardBackend
 {
     private const byte PropertyNotify = 28;
     private const byte SelectionClear = 29;
     private const byte SelectionRequest = 30;
     private const byte SelectionNotify = 31;
+    private const byte ClientMessage = 33;
     private const uint PropertyChangeMask = 1 << 22;
     private const uint AtomAtom = 4;
     private const uint AtomInteger = 19;
@@ -43,6 +44,7 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
     private int _wakeRead;
     private int _wakeWrite;
     private nint _connection;
+    private uint _root;
     private uint _window;
     private byte _selectionChanged;
     private uint _time;
@@ -232,12 +234,12 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
         }
 
         ScreenIterator screens = xcb_setup_roots_iterator(xcb_get_setup(_connection));
-        uint root = *(uint*)screens.Data;
+        _root = *(uint*)screens.Data;
         _window = xcb_generate_id(_connection);
         uint mask = PropertyChangeMask;
         const uint EventMaskValue = 1 << 11;
         const ushort InputOnly = 2;
-        xcb_create_window(_connection, 0, _window, root, -10, -10, 1, 1, 0, InputOnly, 0, EventMaskValue, &mask);
+        xcb_create_window(_connection, 0, _window, _root, -10, -10, 1, 1, 0, InputOnly, 0, EventMaskValue, &mask);
         try
         {
             byte* extension = xcb_get_extension_data(_connection, NativeLibrary.GetExport(NativeLibrary.Load("libxcb-xfixes.so.0"), "xcb_xfixes_id"));
@@ -275,9 +277,11 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
                 continue;
             }
 
-            Wait(-1);
+            // Nobody tells where the pointer is during a drag from here, so it is asked for.
+            Wait(ContinueDrag() ? 15 : -1);
         }
 
+        EndDrag(DropEffects.None);
         // The display has gone. Nobody may wait for an answer any more.
         lock (_startLock)
         {
@@ -412,6 +416,10 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
                 // time, requestor, selection, target, property
                 _notified = fields[5];
                 break;
+            case ClientMessage:
+                // window, type, data
+                HandleDragMessage(fields[1], Name(fields[2]), fields + 3);
+                break;
         }
     }
 
@@ -426,7 +434,8 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
     private void Answer(uint time, uint requestor, uint selection, uint target, uint property)
     {
         property = property == 0 ? target : property;
-        bool given = selection == Atom("CLIPBOARD") && _copy is { } copy && Give(copy, requestor, target, property);
+        ClipboardCopy? asked = selection == Atom("CLIPBOARD") ? _copy : selection == Atom("XdndSelection") ? _dragged : null;
+        bool given = asked is { } copy && Give(copy, requestor, target, property);
         uint* reply = stackalloc uint[8];
         new Span<uint>(reply, 8).Clear();
         *(byte*)reply = SelectionNotify;
@@ -550,16 +559,16 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
 
     // ---- What another program copied ----
 
-    private Contents? ReadTypes()
-    {
-        if (GetOwner() == 0 || !Convert(Atom("CLIPBOARD"), "TARGETS", "OPENAVALON_DATA", out byte[]? data) || data is null)
-        {
-            return null;
-        }
+    private Contents? ReadTypes() =>
+        GetOwner() != 0 && Convert(Atom("CLIPBOARD"), "TARGETS", "OPENAVALON_DATA", out byte[]? data) && data is not null
+            ? new Contents(this, ToTypes(MemoryMarshal.Cast<byte, uint>(data)), isDragged: false)
+            : null;
 
+    private Dictionary<string, string> ToTypes(ReadOnlySpan<uint> atoms)
+    {
         // The name each program uses, for what is asked of it later.
         var types = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (uint atom in MemoryMarshal.Cast<byte, uint>(data))
+        foreach (uint atom in atoms)
         {
             string name = Name(atom);
             if (name is "TARGETS" or "TIMESTAMP" or "MULTIPLE" or "SAVE_TARGETS" or "DELETE")
@@ -577,12 +586,12 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
 
         // The old names say nothing of the encoding, or cannot hold every letter.
         if (types.TryGetValue(ClipboardFormats.Text, out string? text) && text is "STRING" or "TEXT" or "text/plain" &&
-            MemoryMarshal.Cast<byte, uint>(data).Contains(Atom("UTF8_STRING")))
+            atoms.Contains(Atom("UTF8_STRING")))
         {
             types[ClipboardFormats.Text] = "UTF8_STRING";
         }
 
-        return new Contents(this, types);
+        return types;
     }
 
     private byte[]? Read(Contents contents, string target)
@@ -591,6 +600,16 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
         Invoke(() =>
         {
             Dispatch();
+            if (contents.IsDragged)
+            {
+                if (ReferenceEquals(contents, _drop?.Contents))
+                {
+                    Convert(Atom("XdndSelection"), target, "OPENAVALON_DATA", out result);
+                }
+
+                return true;
+            }
+
             // Something else was copied since; it is not what was asked about.
             if (_copy is null && (ReferenceEquals(contents, _contents) && _contentsAreKnown || _selectionChanged == 0))
             {
@@ -657,8 +676,10 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
         }
     }
 
-    private sealed class Contents(X11Clipboard owner, Dictionary<string, string> types) : IClipboardContents
+    private sealed class Contents(X11Clipboard owner, Dictionary<string, string> types, bool isDragged) : IClipboardContents
     {
+        internal bool IsDragged => isDragged;
+
         public IReadOnlyCollection<string> Types => types.Keys;
 
         public byte[]? Read(string type) => types.TryGetValue(type, out string? target) ? owner.Read(this, target) : null;

@@ -17,7 +17,7 @@ public static class ClipboardHost
     private static IClipboardBackend? s_host;
     private static IClipboardBackend? s_waylandWindows;
     private static nint s_waylandDisplay;
-    private static IClipboardBackend? s_waylandConnection;
+    private static WaylandClipboard? s_waylandConnection;
     private static bool s_usesX11Windows;
     private static readonly Lock s_watchLock = new();
     private static readonly List<IClipboardBackend> s_watched = [];
@@ -36,7 +36,7 @@ public static class ClipboardHost
 
     /// <summary>
     /// The clipboard of the windows on a Wayland connection, with every format, for a framework that has no clipboard of its own for them, such as one on GLFW.
-    /// On GNOME what is dragged onto these windows no longer reaches the owner of the connection.
+    /// On GNOME what is dragged onto these windows no longer reaches the owner of the connection; <see cref="DragDropHost.Attach"/> takes it.
     /// </summary>
     /// <param name="display">The <c>wl_display*</c>. The owner goes on to serve it, and keeps it open until the process ends.</param>
     /// <returns>False when the compositor has no clipboard.</returns>
@@ -58,8 +58,29 @@ public static class ClipboardHost
             return false;
         }
 
-        Change(ref s_waylandConnection, clipboard);
+        lock (s_lock)
+        {
+            s_waylandConnection = clipboard;
+            s_systems = null;
+        }
+
+        lock (s_watchLock)
+        {
+            Watch();
+        }
+
         return true;
+    }
+
+    internal static WaylandClipboard? WaylandConnection
+    {
+        get
+        {
+            lock (s_lock)
+            {
+                return s_usesX11Windows ? null : s_waylandConnection;
+            }
+        }
     }
 
     /// <summary>The windows of this process are X11's, also when the desktop is Wayland's. The clipboard of one needs a window of its own kind.</summary>
@@ -67,6 +88,11 @@ public static class ClipboardHost
     {
         lock (s_lock)
         {
+            if (s_usesX11Windows)
+            {
+                return;
+            }
+
             s_usesX11Windows = true;
             s_systems = null;
         }
@@ -158,7 +184,7 @@ public static class ClipboardHost
     /// <returns>Null when nothing is on the clipboard.</returns>
     public static ClipboardData? Get() => Get(Systems);
 
-    internal static ClipboardData? Get(IReadOnlyList<IClipboardBackend> systems) => Wrap(GetContents(systems));
+    internal static ClipboardData? Get(IReadOnlyList<IClipboardBackend> systems) => WrapOrNull(GetContents(systems));
 
     internal static IClipboardContents? GetContents() => GetContents(Systems);
 
@@ -219,11 +245,13 @@ public static class ClipboardHost
         }
     }
 
-    private static ClipboardFormats.Contents? Wrap(IClipboardContents? contents) => contents switch
+    private static ClipboardData? WrapOrNull(IClipboardContents? contents) => contents switch
     {
         null or ClipboardCopy { Source: null, Data.Count: 0 } => null,
-        _ => new ClipboardFormats.Contents(contents),
+        _ => Wrap(contents),
     };
+
+    internal static ClipboardData Wrap(IClipboardContents contents) => new ClipboardFormats.Contents(contents);
 
     internal static ClipboardFeatures Features => Systems is [var first, ..] ? first.Features : ClipboardFeatures.None;
 
@@ -321,7 +349,7 @@ public static class ClipboardHost
 
         if (OperatingSystem.IsLinux())
         {
-            if (UsesX11())
+            if (UsesX11)
             {
                 yield return X11Clipboard.Instance;
             }
@@ -346,7 +374,7 @@ public static class ClipboardHost
 #pragma warning restore CS0162
     }
 
-    private static bool UsesX11() =>
+    internal static bool UsesX11 =>
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
         (s_usesX11Windows || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")));
 

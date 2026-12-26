@@ -12,7 +12,7 @@ namespace LeXtudio.UI.Hosting;
 /// </summary>
 internal sealed class AndroidClipboard : IClipboardBackend
 {
-    private const string Mark = "LeXtudio.UI.Clipboard.Copy";
+    private const string Mark = "LeXtudio.UI.DataTransfer.Copy";
     // ClipDescription.EXTRA_IS_SENSITIVE, a constant from Android 13 on; keyboards of older versions know it too.
     private const string Sensitive = "android.content.extra.IS_SENSITIVE";
 

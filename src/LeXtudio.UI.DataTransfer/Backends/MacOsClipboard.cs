@@ -27,42 +27,49 @@ internal sealed unsafe class MacOsClipboard(string? name = null) : ApplePasteboa
         }
     }
 
-    protected override nint Write(nint pasteboard, ClipboardCopy copy)
+    /// <summary>The pasteboard items of a copy, in an array that the caller releases.</summary>
+    internal static nint CreateItems(ClipboardCopy copy)
     {
         nint items = Send(Send(Class("NSMutableArray"), "alloc"), "init");
-        try
+        string[] files = ClipboardFormats.DecodeFiles(copy.Read(ClipboardFormats.Files));
+        // One item for each file, as Finder has them; the other forms of the contents go with the first.
+        for (int index = 0; index < Math.Max(files.Length, 1); index++)
         {
-            string[] files = ClipboardFormats.DecodeFiles(copy.Read(ClipboardFormats.Files));
-            // One item for each file, as Finder has them; the other forms of the contents go with the first.
-            for (int index = 0; index < Math.Max(files.Length, 1); index++)
+            nint item = Send(Send(Class("NSPasteboardItem"), "alloc"), "init");
+            if (index < files.Length)
             {
-                nint item = Send(Send(Class("NSPasteboardItem"), "alloc"), "init");
-                if (index < files.Length)
-                {
-                    nint url = Send(Class("NSURL"), "fileURLWithPath:", String(files[index]));
-                    SetData(item, FileUrl, Encoding.UTF8.GetBytes(ReadString(Send(url, "absoluteString"))));
-                }
-
-                if (index == 0)
-                {
-                    if (copy.IsSensitive)
-                    {
-                        SetData(item, Concealed, []);
-                    }
-
-                    foreach ((string mime, byte[] data) in copy.Data)
-                    {
-                        if (ToType(mime) is { } type)
-                        {
-                            SetData(item, type, data);
-                        }
-                    }
-                }
-
-                Send(items, "addObject:", item);
-                Send(item, "release");
+                nint url = Send(Class("NSURL"), "fileURLWithPath:", String(files[index]));
+                SetData(item, FileUrl, Encoding.UTF8.GetBytes(ReadString(Send(url, "absoluteString"))));
             }
 
+            if (index == 0)
+            {
+                if (copy.IsSensitive)
+                {
+                    SetData(item, Concealed, []);
+                }
+
+                foreach ((string mime, byte[] data) in copy.Data)
+                {
+                    if (ToType(mime) is { } type)
+                    {
+                        SetData(item, type, data);
+                    }
+                }
+            }
+
+            Send(items, "addObject:", item);
+            Send(item, "release");
+        }
+
+        return items;
+    }
+
+    protected override nint Write(nint pasteboard, ClipboardCopy copy)
+    {
+        nint items = CreateItems(copy);
+        try
+        {
             // A secret stays on this Mac; other devices may get everything else.
             Send(pasteboard, "prepareForNewContentsWithOptions:", copy.IsSensitive ? 1 : 0);
             if (copy.Data.Count > 0)
@@ -140,7 +147,7 @@ internal sealed unsafe class MacOsClipboard(string? name = null) : ApplePasteboa
         return data;
     }
 
-    private static void SetData(nint item, string type, byte[] data)
+    internal static void SetData(nint item, string type, byte[] data)
     {
         fixed (byte* bytes = data)
         {
