@@ -20,12 +20,19 @@ jobs:
     env:
       CLIPBOARD_TESTS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # GitVersion needs the history and the tags
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
+      - name: Install the Android workload
+        if: runner.os == 'Linux'
+        run: dotnet workload install android
+      - name: Leave Android to the Linux job
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "NoAndroid=true" >> "$GITHUB_ENV"
       - name: Install X11
         if: runner.os == 'Linux'
         run: |
@@ -33,6 +40,9 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends xvfb libxcb1 libxcb-xfixes0
       - name: Build
         run: dotnet build tests/LeXtudio.UI.Clipboard.Tests
+      - name: Pack
+        if: runner.os == 'Linux'
+        run: dotnet pack src/LeXtudio.UI.Clipboard/LeXtudio.UI.Clipboard.csproj -c Release -o artifacts
       - name: Test on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a dotnet run --no-build --project tests/LeXtudio.UI.Clipboard.Tests

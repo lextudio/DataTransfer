@@ -56,7 +56,8 @@ internal sealed unsafe class X11Clipboard(string? display = null) : IClipboardBa
 
     internal static X11Clipboard Instance { get; } = new();
 
-    public ClipboardFeatures Features => ClipboardFeatures.ReadAnytime | ClipboardFeatures.ChangesWhileInactive | ClipboardFeatures.MarksSensitive;
+    public ClipboardFeatures Features => ClipboardFeatures.ReadAnytime | ClipboardFeatures.ReportsChanges |
+        ClipboardFeatures.ChangesWhileInactive | ClipboardFeatures.MarksSensitive;
 
     /// <summary>The server tells of every change anyway, once there is a connection.</summary>
     public void Watch(Action? changed)

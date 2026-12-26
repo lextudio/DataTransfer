@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using LeXtudio.UI.Hosting;
 using Xunit;
 
@@ -9,7 +10,7 @@ namespace LeXtudio.UI.Tests;
 /// only with <c>CLIPBOARD_TESTS=1</c>, as in the workflow.
 /// </remarks>
 [Collection("clipboard")]
-public sealed class BackendTests
+public sealed partial class BackendTests
 {
     private static readonly string s_name = "lextudio-test-" + Guid.NewGuid();
 
@@ -112,6 +113,51 @@ public sealed class BackendTests
         Assert.Same(first, second);
         Assert.NotSame(first, third);
     }
+
+    [Fact]
+    public void WhileAnotherProgramHoldsItReadingSaysSo()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows' clipboard is held by one program at a time.");
+        IClipboardBackend mine = Create(), another = Create();
+        another.TrySet(HostingTests.Copy(null, ("UnicodeText", "there")));
+        ClipboardFormats.Contents contents = Read(mine);
+        using ManualResetEventSlim held = new(), done = new();
+        // It is open for a thread, not for a process.
+        Thread holder = new(() =>
+        {
+            while (!OpenClipboard(0))
+            {
+                Thread.Sleep(5);
+            }
+
+            held.Set();
+            done.Wait();
+            CloseClipboard();
+        });
+        holder.Start();
+        held.Wait(TestContext.Current.CancellationToken);
+        try
+        {
+            Assert.Throws<ClipboardBusyException>(() => contents.Read("UnicodeText"));
+            Assert.False(mine.TrySet(HostingTests.Copy(null, ("UnicodeText", "refused"))));
+            Assert.Contains("UnicodeText", Read(mine).Formats);
+        }
+        finally
+        {
+            done.Set();
+            holder.Join();
+        }
+
+        Assert.Equal("there", Read(mine).Read("UnicodeText"));
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenClipboard(nint newOwner);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseClipboard();
 
     [Fact]
     public void ASecretCarriesItsMark()

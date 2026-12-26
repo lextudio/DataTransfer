@@ -11,6 +11,7 @@ public abstract class ClipboardData
 
     /// <summary>Reads one format.</summary>
     /// <returns>A string, a string array (files), or bytes (a PNG file for an image); null when there is none.</returns>
+    /// <exception cref="ClipboardBusyException">Another program holds the clipboard.</exception>
     public abstract object? Read(string format);
 }
 
@@ -57,6 +58,7 @@ public interface IClipboardContents
     IReadOnlyCollection<string> Types { get; }
 
     /// <summary>Reads one type; null when it is not there, or not any more.</summary>
+    /// <exception cref="ClipboardBusyException">Another program holds the clipboard.</exception>
     byte[]? Read(string type);
 
     /// <summary>The same without blocking. After a cancellation the answer of the other program is dropped.</summary>

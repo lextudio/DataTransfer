@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using LeXtudio.UI.Hosting;
 
 namespace LeXtudio.UI;
@@ -17,6 +18,18 @@ public enum ClipboardFeatures
 
     /// <summary>The system, or programs for it, have a mark for secrets; see <see cref="ClipboardContent.IsSensitive"/>.</summary>
     MarksSensitive = 4,
+
+    /// <summary><see cref="SystemClipboard.Changed"/> comes at all. Without it, look at <see cref="SystemClipboard.Current"/> when it matters.</summary>
+    ReportsChanges = 8,
+}
+
+/// <summary>Another program holds the clipboard and does not let go. Try again later.</summary>
+public sealed class ClipboardBusyException : ExternalException
+{
+    /// <summary>Creates the exception.</summary>
+    public ClipboardBusyException() : base("Another program is using the clipboard.")
+    {
+    }
 }
 
 /// <summary>The clipboard of the system, without blocking the caller.</summary>
@@ -151,7 +164,10 @@ public static class SystemClipboard
 }
 
 /// <summary>What was on the clipboard at one moment.</summary>
-/// <remarks>Reading gives null when the format is not there, or when something else has been copied since.</remarks>
+/// <remarks>
+/// Reading gives null when the format is not there, or when something else has been copied since, and throws
+/// <see cref="ClipboardBusyException"/> when another program holds the clipboard, which happens on Windows.
+/// </remarks>
 public sealed class ClipboardSnapshot
 {
     private readonly IClipboardContents? _contents;

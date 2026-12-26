@@ -41,7 +41,8 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
 
     internal static WindowsClipboard Instance { get; } = new();
 
-    public ClipboardFeatures Features => ClipboardFeatures.ReadAnytime | ClipboardFeatures.ChangesWhileInactive | ClipboardFeatures.MarksSensitive;
+    public ClipboardFeatures Features => ClipboardFeatures.ReadAnytime | ClipboardFeatures.ReportsChanges |
+        ClipboardFeatures.ChangesWhileInactive | ClipboardFeatures.MarksSensitive;
 
     public void Watch(Action? changed)
     {
@@ -119,8 +120,9 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
                 byte[]? mark = null;
                 if (IsClipboardFormatAvailable(s_mark) && !TryRead(s_mark, null, out mark))
                 {
-                    // Another program holds the clipboard at the moment.
-                    return false;
+                    // Another program holds the clipboard at the moment, so nobody can say whose copy it is. Its formats can be told.
+                    contents = new Contents(number, ReadTypes());
+                    return true;
                 }
 
                 if (mark is not null && mark.AsSpan().StartsWith(_copyMark))
@@ -242,7 +244,12 @@ internal sealed unsafe partial class WindowsClipboard : IClipboardBackend
 
     private static byte[]? Read(uint format, string type, uint number)
     {
-        if (!TryRead(format, number, out byte[]? data) || data is null)
+        if (!TryRead(format, number, out byte[]? data))
+        {
+            throw new ClipboardBusyException();
+        }
+
+        if (data is null)
         {
             return null;
         }

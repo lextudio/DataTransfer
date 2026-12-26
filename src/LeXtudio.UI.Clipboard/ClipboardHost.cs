@@ -25,7 +25,7 @@ public static class ClipboardHost
         AppDomain.CurrentDomain.ProcessExit += static (_, _) => Flush();
     }
 
-    /// <summary>The clipboard of a phone or a page; there is no other one then.</summary>
+    /// <summary>A clipboard in place of every other one, such as that of a platform this package does not know.</summary>
     public static void UseHost(IClipboardBackend clipboard) => Change(ref s_host, clipboard);
 
     /// <summary>The clipboard of the Wayland windows of a framework: Wayland gives it to a window, not to a program.</summary>
@@ -159,6 +159,20 @@ public static class ClipboardHost
         }
     }
 
+    /// <summary>
+    /// For <see cref="IClipboardBackend.Flush"/> of a backend whose copy ends with the process: gives the text to a program of the desktop that
+    /// serves it afterwards. A secret ends with the process.
+    /// </summary>
+    public static void KeepText(ClipboardCopy copy)
+    {
+        ArgumentNullException.ThrowIfNull(copy);
+        if (OperatingSystem.IsLinux() && !copy.IsSensitive && copy.Data.ContainsKey(ClipboardFormats.Text) &&
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
+        {
+            WaylandTools.Clipboard.TrySet(copy);
+        }
+    }
+
     private static ClipboardFormats.Contents? Wrap(IClipboardContents? contents) => contents switch
     {
         null or ClipboardCopy { Source: null, Data.Count: 0 } => null,
@@ -235,6 +249,24 @@ public static class ClipboardHost
             yield break;
         }
 
+        if (OperatingSystem.IsBrowser())
+        {
+            yield return BrowserClipboard.Instance;
+            yield break;
+        }
+
+        if (OperatingSystem.IsIOS() && !OperatingSystem.IsTvOS())
+        {
+            yield return IosClipboard.Instance;
+            yield break;
+        }
+
+#if ANDROID
+        yield return AndroidClipboard.Instance;
+        yield break;
+#endif
+
+#pragma warning disable CS0162 // On Android the rest is out of reach.
         if (OperatingSystem.IsMacOS())
         {
             yield return MacOsClipboard.Instance;
@@ -253,6 +285,11 @@ public static class ClipboardHost
                 {
                     yield return wayland;
                 }
+                else if (s_text is { } windowText)
+                {
+                    // Of a framework whose windows have a clipboard for text, which needs no other program.
+                    yield return windowText;
+                }
 
                 if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
                 {
@@ -261,10 +298,11 @@ public static class ClipboardHost
             }
         }
 
-        if (s_text is { } text)
+        if (s_text is { } text && (UsesX11() || s_waylandWindows is not null || !OperatingSystem.IsLinux()))
         {
             yield return text;
         }
+#pragma warning restore CS0162
     }
 
     private static bool UsesX11() =>
