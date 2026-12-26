@@ -1,0 +1,43 @@
+name: Publish to GitHub Packages
+
+# A tag such as v1.2.0 publishes that version; GitVersion reads it from the tag.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # GitVersion needs the history and the tags
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Pack
+        run: dotnet pack src/LeXtudio.UI.Clipboard/LeXtudio.UI.Clipboard.csproj -c Release -o artifacts
+      # nuget.org refuses a symbol package that does not belong to its package, and a version cannot be repaired.
+      - name: Check the symbols
+        shell: pwsh
+        run: ./.github/check-symbols.ps1 artifacts ${{ github.sha }}
+      - name: Push
+        run: >
+          dotnet nuget push "artifacts/*.nupkg"
+          --source https://nuget.pkg.github.com/lextudio/index.json
+          --api-key "${{ secrets.GITHUB_TOKEN }}"
+          --skip-duplicate
+      # GitHub Packages keeps no .snupkg: dist.publish2nugetdotorg.ps1 takes both kinds from this artifact.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+          if-no-files-found: error
+          retention-days: 90
