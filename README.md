@@ -54,23 +54,31 @@ SystemClipboard.Changed += OnClipboardChanged;
 | Windows | all | yes | yes | `ExcludeClipboardContentFromMonitorProcessing` |
 | macOS | all | yes, compared twice a second while there is a handler | from macOS 15.4 the user may be asked | `org.nspasteboard.ConcealedType`, and the copy stays on this Mac |
 | Linux, X11 | all | yes (XFixes) | yes | `x-kde-passwordManagerHint` |
-| Linux, Wayland | text, with `wl-clipboard` installed | no | yes | no |
+| Linux, Wayland, a framework with windows | all | yes | yes | `x-kde-passwordManagerHint` |
+| Linux, Wayland, otherwise | text, with `wl-clipboard` installed | no | yes | no |
 | iOS | all but files | while the program is in front, as on macOS | the user is asked | the copy stays on this device |
 | Android | text and HTML; pictures can be read | while the program is in front | while it is in front; Android shows a notice | `EXTRA_IS_SENSITIVE` |
 | Browser | text, HTML and images | no | the browser may ask | no |
 
 - Without `ClipboardFeatures.ReportsChanges` no event comes: look at `Current` when it matters, or leave Paste enabled.
 - A handler hears of changes from then on. Look at `Current` once when you add it.
-- Wayland gives the clipboard to a window, not to a program. A UI framework can add the rest, see below.
+- Wayland gives the clipboard to the window with the keyboard, not to a program. A UI framework hands its windows over, see below. A program that copies
+  while the user works with another one can only use `wl-clipboard`, which takes text.
 - A browser says nothing of the contents before they are read: `Current` names every format it could have, and reading gives `null` for what is not there.
   It lets a page write only while the user presses a key or a button. The page's content security policy must allow `data:` scripts.
 - On Android the package needs version 8 (API 26) or later.
 
 ## For UI frameworks
 
-A framework that knows more, such as its Wayland window, implements `LeXtudio.UI.Hosting.IClipboardBackend` and
-hands it to `ClipboardHost.UseWayland` or `ClipboardHost.UseHost`. `ClipboardHost.Set` and `Get` are the synchronous calls to put a clipboard class
-of its own on top of. In the process that copied, `Get` gives back the very object that was set, while it is still on the clipboard.
+`ClipboardHost` in `LeXtudio.UI.Hosting` has what a framework needs to put a clipboard class of its own on top:
+
+- `Set` and `Get` are the synchronous calls. In the process that copied, `Get` gives back the very object that was set, while it is still on the
+  clipboard.
+- On Wayland `UseWaylandDisplay` takes the `wl_display*` of the windows, for example GLFW's. The package serves the clipboard there on a thread and an
+  event queue of its own. A framework with a data device of its own implements `IClipboardBackend` and hands it to `UseWayland` instead.
+- In a browser nothing can wait for the clipboard. `SetFromPasteEvent` takes what the page's `paste` event carries, which needs no permission, and
+  `ReadPageAsync` reads ahead for a paste that a menu starts. `Get` then has the contents.
+- `UseHost` puts a clipboard of the framework in place of every other one.
 
 ## Building
 

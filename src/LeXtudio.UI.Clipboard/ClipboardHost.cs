@@ -1,3 +1,5 @@
+using System.Runtime.Versioning;
+
 namespace LeXtudio.UI.Hosting;
 
 /// <summary>
@@ -14,8 +16,9 @@ public static class ClipboardHost
     private static IClipboardContents? s_beforeAnother;
     private static IClipboardBackend? s_host;
     private static IClipboardBackend? s_waylandWindows;
+    private static nint s_waylandDisplay;
+    private static IClipboardBackend? s_waylandConnection;
     private static bool s_usesX11Windows;
-    private static IClipboardBackend? s_text;
     private static readonly Lock s_watchLock = new();
     private static readonly List<IClipboardBackend> s_watched = [];
     private static Action? s_changed;
@@ -30,6 +33,34 @@ public static class ClipboardHost
 
     /// <summary>The clipboard of the Wayland windows of a framework: Wayland gives it to a window, not to a program.</summary>
     public static void UseWayland(IClipboardBackend clipboard) => Change(ref s_waylandWindows, clipboard);
+
+    /// <summary>
+    /// The clipboard of the windows on a Wayland connection, with every format, for a framework that has no clipboard of its own for them, such as one on GLFW.
+    /// On GNOME what is dragged onto these windows no longer reaches the owner of the connection.
+    /// </summary>
+    /// <param name="display">The <c>wl_display*</c>. The owner goes on to serve it, and keeps it open until the process ends.</param>
+    /// <returns>False when the compositor has no clipboard.</returns>
+    public static bool UseWaylandDisplay(nint display)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(display);
+        lock (s_lock)
+        {
+            if (s_waylandDisplay == display)
+            {
+                return s_waylandConnection is not null;
+            }
+
+            s_waylandDisplay = display;
+        }
+
+        if (WaylandClipboard.Create(display) is not { } clipboard)
+        {
+            return false;
+        }
+
+        Change(ref s_waylandConnection, clipboard);
+        return true;
+    }
 
     /// <summary>The windows of this process are X11's, also when the desktop is Wayland's. The clipboard of one needs a window of its own kind.</summary>
     public static void UseX11Windows()
@@ -46,8 +77,23 @@ public static class ClipboardHost
         }
     }
 
-    /// <summary>A clipboard for text alone, where there is no better one.</summary>
-    public static void UseText(IClipboardBackend clipboard) => Change(ref s_text, clipboard);
+    /// <summary>
+    /// For a page: what its paste event carries, which is the one way to read without a question to the user. It can be read without <c>await</c> until
+    /// something else may be on the clipboard.
+    /// </summary>
+    /// <param name="text">Its <c>text/plain</c>.</param>
+    /// <param name="html">Its <c>text/html</c>.</param>
+    /// <param name="png">Its PNG file.</param>
+    [SupportedOSPlatform("browser")]
+    public static void SetFromPasteEvent(string? text, string? html, byte[]? png) => BrowserClipboard.Instance.Pasted(text, html, png);
+
+    /// <summary>
+    /// For a page, before a paste that no paste event starts, such as that of a menu: reads the clipboard, for which the browser may ask the user, so that it
+    /// can then be read without <c>await</c>.
+    /// </summary>
+    /// <returns>False when the browser or the user refuses.</returns>
+    [SupportedOSPlatform("browser")]
+    public static Task<bool> ReadPageAsync() => BrowserClipboard.Instance.ReadAheadAsync();
 
     /// <summary>
     /// Copies. The data is a string, a string array (files) or bytes (a PNG file for an image) under the format names of Windows;
@@ -285,10 +331,10 @@ public static class ClipboardHost
                 {
                     yield return wayland;
                 }
-                else if (s_text is { } windowText)
+
+                if (s_waylandConnection is { } connection)
                 {
-                    // Of a framework whose windows have a clipboard for text, which needs no other program.
-                    yield return windowText;
+                    yield return connection;
                 }
 
                 if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
@@ -296,11 +342,6 @@ public static class ClipboardHost
                     yield return WaylandTools.Clipboard;
                 }
             }
-        }
-
-        if (s_text is { } text && (UsesX11() || s_waylandWindows is not null || !OperatingSystem.IsLinux()))
-        {
-            yield return text;
         }
 #pragma warning restore CS0162
     }

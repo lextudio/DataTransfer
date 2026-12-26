@@ -1,6 +1,6 @@
 namespace LeXtudio.UI.Hosting;
 
-/// <summary>A clipboard that holds text alone, such as GLFW's.</summary>
+/// <summary>A clipboard that holds text alone.</summary>
 /// <param name="read">Gives the text, or null.</param>
 /// <param name="write">Replaces the text.</param>
 /// <param name="isUnavailable">Whether an exception of these two means that there is no such clipboard here.</param>

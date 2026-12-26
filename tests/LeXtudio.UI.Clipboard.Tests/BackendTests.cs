@@ -60,6 +60,24 @@ public sealed partial class BackendTests
         Assert.Equal(large, (byte[])contents.Read("Large")!);
     }
 
+    /// <summary>A connection without a window, which the compositor tells nothing. With windows: LibreWinForms.</summary>
+    [Fact]
+    public void AWaylandConnectionWithoutTheKeyboardMayNotCopy()
+    {
+        Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")), "Needs Wayland.");
+        nint display = wl_display_connect(0);
+        Assert.NotEqual(0, display);
+        WaylandClipboard? clipboard = WaylandClipboard.Create(display);
+        Assert.NotNull(clipboard);
+
+        Assert.False(clipboard.TrySet(HostingTests.Copy(new object(), ("UnicodeText", "a"))));
+        Assert.False(clipboard.TryGet(out IClipboardContents? contents));
+        Assert.Null(contents);
+    }
+
+    [DllImport("libwayland-client.so.0")]
+    private static extern nint wl_display_connect(nint name);
+
     [Fact]
     public void TheToolsOfWaylandExchangeText()
     {

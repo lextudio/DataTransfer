@@ -7,7 +7,10 @@ namespace LeXtudio.UI.Hosting;
 /// The clipboard of a web page. The browser lets a page write only while the user does something, may ask before it lets the page read, and
 /// says nothing of what is there until then: the contents name every type that a page can read, and reading gives null for what is not there.
 /// </summary>
-/// <remarks>Reading never blocks, because a page has no way to wait: without <c>await</c> only this program's own copy can be read.</remarks>
+/// <remarks>
+/// Reading never blocks, because a page has no way to wait: without <c>await</c> only this program's own copy can be read, and what
+/// <see cref="Pasted"/> or <see cref="ReadAheadAsync"/> has brought.
+/// </remarks>
 [SupportedOSPlatform("browser")]
 internal sealed partial class BrowserClipboard : IClipboardBackend
 {
@@ -61,7 +64,10 @@ internal sealed partial class BrowserClipboard : IClipboardBackend
 
     private ClipboardCopy? _copy;
     private int _copyCount;
-    private Contents? _contents;
+    // The copy that was begun last. An earlier one may be finished after it.
+    private ClipboardCopy? _newest;
+    private IClipboardContents? _contents;
+    private int _contentsCount;
 
     internal static BrowserClipboard Instance { get; } = new();
 
@@ -75,13 +81,15 @@ internal sealed partial class BrowserClipboard : IClipboardBackend
 
     public bool TrySet(ClipboardCopy copy)
     {
-        // The answer of the browser comes too late for the caller.
+        // The answer of the browser comes too late for the caller, who may read it back at once.
+        (_copy, _copyCount) = (copy, Count);
         _ = TrySetAsync(copy, CancellationToken.None).AsTask();
         return true;
     }
 
     public async ValueTask<bool> TrySetAsync(ClipboardCopy copy, CancellationToken cancellationToken)
     {
+        _newest = copy;
         try
         {
             if (!IsLoaded)
@@ -103,22 +111,88 @@ internal sealed partial class BrowserClipboard : IClipboardBackend
             return false;
         }
 
-        (_copy, _copyCount, _contents) = (copy, GetChangeCount(), null);
+        if (_newest == copy)
+        {
+            (_copy, _copyCount) = (copy, Count);
+        }
+
         return true;
     }
 
     public bool TryGet(out IClipboardContents? contents)
     {
-        int count = IsLoaded ? GetChangeCount() : -1;
+        int count = Count;
         if (_copy is not null && _copyCount == count)
         {
             contents = _copy;
             return true;
         }
 
-        contents = _contents = _contents?.Count == count ? _contents : new Contents(count, _copy);
+        if (_contents is null || _contentsCount != count)
+        {
+            (_contents, _contentsCount) = (new Contents(_copy), count);
+        }
+
+        contents = _contents is ClipboardCopy { Data.Count: 0 } ? null : _contents;
         return true;
     }
+
+    /// <summary>What a paste event of the page carries.</summary>
+    internal void Pasted(string? text, string? html, byte[]? png)
+    {
+        var data = new Dictionary<string, byte[]>();
+        if (!string.IsNullOrEmpty(text))
+        {
+            data[ClipboardFormats.Text] = ClipboardFormats.EncodeText(text);
+        }
+
+        if (!string.IsNullOrEmpty(html))
+        {
+            data[ClipboardFormats.Html] = ClipboardFormats.EncodeText(html);
+        }
+
+        if (png is { Length: > 0 })
+        {
+            data[ClipboardFormats.Png] = png;
+        }
+
+        if (IsOwn(_copy, data.GetValueOrDefault(ClipboardFormats.Text)))
+        {
+            _copyCount = Count;
+            return;
+        }
+
+        _copy = null;
+        (_contents, _contentsCount) = (new ClipboardCopy(source: null, data), Count);
+    }
+
+    /// <summary>Reads everything the browser gives, so that it can be read without <c>await</c> until something else may be there.</summary>
+    internal async Task<bool> ReadAheadAsync()
+    {
+        try
+        {
+            await Load();
+        }
+        catch (JSException)
+        {
+            return false;
+        }
+
+        using JSObject? page = await ReadPage();
+        if (page is null)
+        {
+            return false;
+        }
+
+        Pasted(page.GetPropertyAsString("text"), page.GetPropertyAsString("html"), page.GetPropertyAsByteArray("png"));
+        return true;
+    }
+
+    // Still what this program copied, which may have more than the browser took.
+    private static bool IsOwn(ClipboardCopy? copy, byte[]? text) =>
+        text is { Length: > 0 } && copy?.Read(ClipboardFormats.Text) is { } own && text.AsSpan().SequenceEqual(own);
+
+    private static int Count => IsLoaded ? GetChangeCount() : -1;
 
     [JSImport("changeCount", Module)]
     private static partial int GetChangeCount();
@@ -129,10 +203,8 @@ internal sealed partial class BrowserClipboard : IClipboardBackend
     [JSImport("read", Module)]
     private static partial Task<JSObject?> ReadPage();
 
-    private sealed class Contents(int count, ClipboardCopy? copy) : IClipboardContents
+    private sealed class Contents(ClipboardCopy? copy) : IClipboardContents
     {
-        internal int Count => count;
-
         public IReadOnlyCollection<string> Types { get; } =
             [.. new[] { ClipboardFormats.Text, ClipboardFormats.Html, ClipboardFormats.Png }.Union(copy?.Types ?? [])];
 
@@ -156,10 +228,9 @@ internal sealed partial class BrowserClipboard : IClipboardBackend
             }
 
             byte[]? text = page.GetPropertyAsString("text") is { } value ? ClipboardFormats.EncodeText(value) : null;
-            // Still what this program copied, which may have more than the browser took.
-            if (copy is not null && text is { Length: > 0 } && copy.Read(ClipboardFormats.Text) is { } own && text.AsSpan().SequenceEqual(own))
+            if (IsOwn(copy, text))
             {
-                return copy.Read(type);
+                return copy!.Read(type);
             }
 
             return type switch
