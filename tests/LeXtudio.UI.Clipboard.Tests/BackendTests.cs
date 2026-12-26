@@ -76,6 +76,14 @@ public sealed partial class BackendTests
 
         Assert.True(CommandLineTool.TryWrite("wl-copy", "", "newer"));
         Assert.Equal("newer", Read(tools).Read("UnicodeText"));
+
+        // A clipboard without text is an answer, not a failure.
+        Assert.True(CommandLineTool.TryWrite("wl-copy", "--type image/png", "picture"));
+        Assert.True(tools.TryGet(out IClipboardContents? picture));
+        Assert.Null(picture);
+        Assert.True(CommandLineTool.TryRead("wl-copy", "--clear", out _));
+        Assert.True(tools.TryGet(out IClipboardContents? nothing));
+        Assert.Null(nothing);
     }
 
     [Fact]

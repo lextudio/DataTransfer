@@ -11,8 +11,7 @@ namespace LeXtudio.UI.Hosting;
 internal static class WaylandTools
 {
     internal static TextClipboard Clipboard { get; } = new(
-        static () => CommandLineTool.TryRead("wl-paste", "--no-newline --type text", out string? text) ? text
-            : throw new InvalidOperationException("wl-paste is missing or has no text."),
+        ReadText,
         static text =>
         {
             if (!(text.Length == 0 ? CommandLineTool.TryRead("wl-copy", "--clear", out _) : CommandLineTool.TryWrite("wl-copy", "", text)))
@@ -21,6 +20,20 @@ internal static class WaylandTools
             }
         },
         static exception => exception is InvalidOperationException);
+
+    // Asked for just "text", wl-paste also gives a list of files or a page's source.
+    private static readonly string[] s_types = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+
+    /// <returns>Null when the clipboard has no text. That is an answer: nobody else has to be asked.</returns>
+    private static string? ReadText()
+    {
+        // It also fails when nothing is copied, but then it ran.
+        CommandLineTool.TryRead("wl-paste", "--list-types", out string? types);
+        string[] offered = (types ?? throw new InvalidOperationException("wl-paste is missing or does not answer.")).Split('\n');
+        return Array.Find(s_types, offered.Contains) is not { } type ? null
+            : CommandLineTool.TryRead("wl-paste", $"--no-newline --type {type}", out string? text) ? text
+            : throw new InvalidOperationException("wl-paste did not give the text.");
+    }
 }
 
 /// <summary>Programs that copy and paste. The ones that copy leave a process behind that serves the text.</summary>
@@ -30,6 +43,7 @@ internal static class CommandLineTool
 
     internal static bool TryWrite(string tool, string arguments, string text) => TryRun(tool, arguments, text, out _);
 
+    /// <summary>Also gives what a program wrote that failed. Null: it did not run to its end.</summary>
     internal static bool TryRead(string tool, string arguments, out string? text) => TryRun(tool, arguments, null, out text);
 
     private static bool TryRun(string tool, string arguments, string? input, out string? output)
